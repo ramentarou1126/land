@@ -363,7 +363,8 @@
       box.appendChild(p);
       box.scrollTop = box.scrollHeight;
     }
-    if (level === "error") {
+    // 診断パネルは運営だけに表示する（一般の利用者には、エラー時でも自動で開かない）
+    if (level === "error" && window.__diagEnabled) {
       var btn = document.getElementById("diag-toggle-btn");
       if (btn) { btn.style.borderColor = "#FF5C72"; btn.style.color = "#FF5C72"; }
       var panel = document.getElementById("diag-panel");
@@ -409,6 +410,7 @@
     }
   });
   window.__showDiagForAdmin = function(){
+    window.__diagEnabled = true;
     var btn = document.getElementById("diag-toggle-btn");
     if (btn) btn.classList.remove("hidden");
   };
@@ -748,31 +750,34 @@ function showConfirmModal(message, onYes){
 }
 
 // ---------- 認証 ----------
+// Worker からは #token= または #auth_error= で戻ってくる（フラグメントはサーバーに送られない）
 async function handleTokenFromUrl() {
-  const params = new URLSearchParams(location.search);
-  const authError = params.get("auth_error");
-  if (authError) {
-    window.__diag("Discordログイン処理でエラー(Worker側): " + authError, "error");
-    params.delete("auth_error");
-    history.replaceState({}, "", location.pathname + (params.toString() ? "?" + params.toString() : ""));
+  const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+  const authError = hashParams.get("auth_error");
+  const token = hashParams.get("token");
+
+  if (!authError && !token) {
+    window.__diag("ログイン情報なし(未ログイン状態として表示)");
     return;
   }
-  const token = params.get("token");
-  if (token) {
-    window.__diag("URLにログイントークンを検出。中身を検証します。");
-    inspectJwt(token);
-    try {
-      await signInWithCustomToken(auth, token);
-      window.__diag("Firebase認証: 成功");
-    } catch (e) {
-      window.__diag("Firebase認証: 失敗 [" + (e.code || "?") + "] " + e.message, "error");
-      showToast("ログインに失敗しました。もう一度お試しください。", "error");
-    }
-    params.delete("token");
-    const newUrl = location.pathname + (params.toString() ? "?" + params.toString() : "");
-    history.replaceState({}, "", newUrl);
-  } else {
-    window.__diag("URLにログイントークンなし(未ログイン状態として表示)");
+
+  // 先にアドレスバーから消す（トークンを履歴や画面に残さない）
+  history.replaceState({}, "", location.pathname + location.search);
+
+  if (authError) {
+    window.__diag("Discordログイン処理でエラー(Worker側): " + authError, "error");
+    showToast("ログインに失敗しました。もう一度お試しください。", "error");
+    return;
+  }
+
+  window.__diag("ログイントークンを受け取りました。内容を検証します。");
+  inspectJwt(token);
+  try {
+    await signInWithCustomToken(auth, token);
+    window.__diag("Firebase認証: 成功");
+  } catch (e) {
+    window.__diag("Firebase認証: 失敗 [" + (e.code || "?") + "] " + e.message, "error");
+    showToast("ログインに失敗しました。もう一度お試しください。", "error");
   }
 }
 
