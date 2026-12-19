@@ -701,6 +701,7 @@ const SUPREME_ADMIN_UID = "discord:1235820512752566374";
 let isSupremeAdmin = false;
 let allAdmins = {};
 let allCountries = {};
+let countriesLoaded = false; // 国の一覧を一度でも取得できたか（取得前は主張側の値で仮表示する）
 let takenColors = {};
 let trashCache = {};
 let bannedCache = {};
@@ -1064,14 +1065,28 @@ function isAntarcticaFeature(f){
   return text.includes("antarctica") || text === "aq" || text.includes(" aq ") || p.iso_a2 === "AQ" || p.adm0_a3 === "ATA";
 }
 
+// 色は必ず #rrggbb の形式だけを使う（HTMLの属性に入れても壊れないようにするため）
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+function safeHex(c, fallback = "#888888"){
+  return (typeof c === "string" && HEX_COLOR_RE.test(c)) ? c : fallback;
+}
 function isValidClaimEntry(v){
-  return !!v && typeof v === "object" && typeof v.name === "string" && typeof v.color === "string";
+  return !!v && typeof v === "object" && typeof v.name === "string" && typeof v.color === "string" && HEX_COLOR_RE.test(v.color);
+}
+// 国の表示名と色は「国の記録」を正とする。主張側に書かれた名前・色は信用しない
+function ownerDisplay(uid, claim){
+  if (countriesLoaded) {
+    const c = allCountries[uid];
+    return c ? { name: c.name, color: c.color } : null;
+  }
+  return isValidClaimEntry(claim) ? { name: claim.name, color: claim.color } : null;
 }
 function claimantsOf(regionId){
   const raw = claimsCache[regionId] || {};
   const valid = {};
   for (const [uid, v] of Object.entries(raw)) {
-    if (isValidClaimEntry(v)) valid[uid] = v;
+    const owner = ownerDisplay(uid, v);
+    if (owner) valid[uid] = owner;
   }
   return valid;
 }
@@ -1212,6 +1227,18 @@ function watchMyCountry(){
     window.__diag("countriesの読み取りに失敗: [" + error.code + "] " + error.message + "(Realtime Databaseのルールを確認してください)", "error");
   });
 }
+// 国の一覧も、名前が空でなく色が #rrggbb のものだけを使う
+function sanitizeCountries(raw){
+  const clean = {};
+  for (const [uid, c] of Object.entries(raw || {})) {
+    if (!c || typeof c !== "object") continue;
+    if (typeof c.name !== "string" || c.name.length === 0) continue;
+    if (typeof c.color !== "string" || !HEX_COLOR_RE.test(c.color)) continue;
+    clean[uid] = c;
+  }
+  return clean;
+}
+
 function sanitizeClaimsTree(raw){
   const clean = {};
   for (const [regionId, regionClaims] of Object.entries(raw || {})) {
@@ -1405,7 +1432,10 @@ function watchAllCountries(){
     try {
       const res = await fetch(`${WORKER_BASE_URL}/data/countries`);
       if (!res.ok) throw new Error("HTTP " + res.status);
-      allCountries = (await res.json()) || {};
+      allCountries = sanitizeCountries((await res.json()) || {});
+      countriesLoaded = true;
+      applyClaimColors();
+      renderLegend();
       renderAdminCountryList();
       renderNationList();
     } catch (e) {
@@ -1448,7 +1478,9 @@ function renderLegend(){
     if (uids.length !== 1) continue; // 係争中(2ヶ国以上)の区画は「治めている」数に含めない
     const uid = uids[0];
     const claim = regionClaims[uid];
-    if (!byOwner[uid]) byOwner[uid] = { uid, name: claim.name, color: claim.color, count: 0 };
+    const owner = ownerDisplay(uid, claim);
+    if (!owner) continue;
+    if (!byOwner[uid]) byOwner[uid] = { uid, name: owner.name, color: owner.color, count: 0 };
     byOwner[uid].count++;
   }
   const entries = Object.values(byOwner).sort((a, b) => b.count - a.count);
@@ -1463,7 +1495,7 @@ function renderLegend(){
     const row = document.createElement("div");
     row.className = "legend-row";
     row.style.color = c.color;
-    row.innerHTML = `<span class="legend-swatch" style="background:${c.color}"></span>
+    row.innerHTML = `<span class="legend-swatch" style="background:${safeHex(c.color)}"></span>
                       <span class="legend-name" style="color:var(--text)">${escapeHtml(c.name)}</span>
                       <span class="legend-count mono">${c.count}</span>`;
     if (c.uid === currentUser.uid || isAdmin) {
@@ -1521,7 +1553,7 @@ function renderNationList(){
     row.className = "legend-row";
     row.style.cursor = "pointer";
     if (uid === highlightedUid) row.style.background = "rgba(79,227,208,0.12)";
-    row.innerHTML = `<span class="legend-swatch" style="background:${country.color}"></span>
+    row.innerHTML = `<span class="legend-swatch" style="background:${safeHex(country.color)}"></span>
                       <span class="legend-name" style="color:var(--text)">${escapeHtml(country.name)}</span>
                       <span class="legend-count mono">${count}</span>`;
     row.addEventListener("click", () => toggleHighlight(uid));
@@ -1747,7 +1779,7 @@ function renderAdminCountryList(){
     const isCurrentlyAdmin = !!allAdmins[uid];
     const row = document.createElement("div");
     row.className = "admin-row";
-    row.innerHTML = `<span class="swatch" style="background:${country.color}"></span>
+    row.innerHTML = `<span class="swatch" style="background:${safeHex(country.color)}"></span>
       <span class="grow">${escapeHtml(country.name)}${isBanned ? " (禁止中)" : ""}${isCurrentlyAdmin ? " (運営)" : ""}<br><span class="meta">${escapeHtml(country.discordName || "")} ・ ${count}区画</span></span>`;
 
     const btnGroup = document.createElement("div");
@@ -2125,11 +2157,14 @@ el("claim-random-color-btn").addEventListener("click", () => {
   el("claim-color-picker").value = c;
   el("claim-color-hex").value = c;
 });
+el("claim-country-name").maxLength = 20;
+el("edit-country-name").maxLength = 20;
 el("claim-save-btn").addEventListener("click", async () => {
   if (bannedCache[currentUser.uid]) { showToast("運営により主張が禁止されています。", "error"); el("claim-modal").classList.add("hidden"); return; }
   const name = el("claim-country-name").value.trim();
   const color = el("claim-color-hex").value.trim();
   if (!name) { showToast("国名を入力してください。", "error"); return; }
+  if (name.length > 20) { showToast("国名は20文字以内にしてください。", "error"); return; }
   if (!/^#[0-9a-fA-F]{6}$/.test(color)) { showToast("色はカラーコード(#rrggbb)で指定してください。", "error"); return; }
   const closeTo = tooCloseReason(color);
   if (closeTo) { showToast(`${closeTo}に近い色は使えません。別の色を選んでください。`, "error"); return; }
@@ -2327,6 +2362,7 @@ el("edit-save-btn").addEventListener("click", async () => {
   const name = el("edit-country-name").value.trim();
   const color = el("edit-color-hex").value.trim();
   if (!name) { showToast("国名を入力してください。", "error"); return; }
+  if (name.length > 20) { showToast("国名は20文字以内にしてください。", "error"); return; }
   if (!/^#[0-9a-fA-F]{6}$/.test(color)) { showToast("色はカラーコードで指定してください。", "error"); return; }
   const closeTo = tooCloseReason(color);
   if (closeTo) { showToast(`${closeTo}に近い色は使えません。別の色を選んでください。`, "error"); return; }
